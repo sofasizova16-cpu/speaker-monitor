@@ -7,11 +7,22 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import re
 import os
 
-# ==== Настройки Telegram ====
-TELEGRAM_BOT_TOKEN = "8635834369:AAE-nxkAdoWDYyduiIYqqi7xeIKgFWQVR3s"
-CHAT_IDS = ["1531388980", "5273592139"]
+# ================== Настройки Telegram ==================
+# Используем только секреты GitHub, без значений по умолчанию
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+CHAT_IDS = [
+    os.getenv("TELEGRAM_CHAT_ID_1"),
+    os.getenv("TELEGRAM_CHAT_ID_2")
+]
 
-# ==== Список сайтов ====
+# Проверка, чтобы секреты были заполнены
+if not TELEGRAM_BOT_TOKEN or not CHAT_IDS[0] or not CHAT_IDS[1]:
+    raise ValueError(
+        "Секреты Telegram не заданы! "
+        "Добавьте TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID_1 и TELEGRAM_CHAT_ID_2 в Secrets GitHub."
+    )
+
+# ================== Список сайтов ==================
 SITES = [
     "https://znanierussia.ru/become-speaker",
     "https://mbm.mos.ru/education/speakers/want-to-be-speaker",
@@ -47,6 +58,7 @@ SITES = [
     "https://mguu.ru/"
 ]
 
+# ================== Ключевые слова ==================
 APPLICATION_KEYWORDS = [
     "спикер", "лектор", "стать спикером", "стать лектором", "подать заявку",
     "заявка на выступление", "заявка спикера", "предложить доклад",
@@ -64,6 +76,7 @@ BAD_KEYWORDS = [
     "купить", "продажа", "реклама", "скидка", "резюме", "работа", "вакансия"
 ]
 
+# ================== Файл для уже отправленных ссылок ==================
 SEEN_FILE = "seen_links.json"
 if os.path.exists(SEEN_FILE):
     with open(SEEN_FILE, "r", encoding="utf-8") as f:
@@ -71,33 +84,22 @@ if os.path.exists(SEEN_FILE):
 else:
     seen_data = {}
 
+# ================== Работа с датами ==================
 months = {
     "января":1, "февраля":2, "марта":3, "апреля":4, "мая":5, "июня":6,
     "июля":7, "августа":8, "сентября":9, "октября":10, "ноября":11, "декабря":12
 }
 
-def link_id(url):
-    return hashlib.md5(url.encode("utf-8")).hexdigest()
-
-def normalize_url(base_url, href):
-    if not href or href.startswith("#") or href.startswith("mailto:") or href.startswith("tel:"):
-        return None
-    if href.startswith("http"):
-        return href
-    if href.startswith("/"):
-        parts = base_url.split("/")
-        domain = parts[0] + "//" + parts[2]
-        return domain + href
-    return base_url.rstrip("/") + "/" + href
-
 def extract_event_dates(text):
     dates = []
+    # формат дд.мм.гггг
     pattern1 = re.compile(r'\b([0-3]?\d)\.([01]?\d)\.(20\d\d)\b')
     for day, month, year in pattern1.findall(text):
         try:
             dates.append(datetime(int(year), int(month), int(day)))
         except:
             continue
+    # формат дд месяц гггг
     pattern2 = re.compile(r'\b([0-3]?\d)\s(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s(20\d\d)\b')
     for day, month_text, year in pattern2.findall(text):
         try:
@@ -118,6 +120,7 @@ def filter_future_events(item, current_date=None):
         return True
     return False
 
+# ================== Анализ страницы ==================
 def analyze_page(url):
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
@@ -133,6 +136,7 @@ def analyze_page(url):
     except:
         return None
 
+# ================== Проверка всех ссылок сайта ==================
 def fetch_site_pages(site_url, max_links=20):
     results = []
     try:
@@ -143,7 +147,6 @@ def fetch_site_pages(site_url, max_links=20):
         links = [normalize_url(site_url, a['href']) for a in soup.find_all("a", href=True)]
         links = [l for l in links if l][:max_links]
         links.insert(0, site_url)
-        from concurrent.futures import ThreadPoolExecutor, as_completed
         with ThreadPoolExecutor(max_workers=8) as executor:
             futures = {executor.submit(analyze_page, l): l for l in links}
             for fut in as_completed(futures):
@@ -154,6 +157,7 @@ def fetch_site_pages(site_url, max_links=20):
         pass
     return results
 
+# ================== Отправка сообщений ==================
 def send_telegram_message(text, chat_ids):
     max_len = 3500
     url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
@@ -163,22 +167,25 @@ def send_telegram_message(text, chat_ids):
             payload = {"chat_id": chat_id, "text": part, "disable_web_page_preview": True}
             requests.post(url, json=payload, timeout=10)
 
-# ==== Основной цикл ====
+# ================== Основной цикл ==================
 current_date = datetime.now()
 new_items = []
+
 for site in SITES:
     print(f"Обрабатываю сайт: {site}")
     pages = fetch_site_pages(site)
     for p in pages:
         if filter_future_events(p, current_date):
-            uid = link_id(p["url"])
+            uid = hashlib.md5(p["url"].encode("utf-8")).hexdigest()
             if uid not in seen_data:
                 seen_data[uid] = current_date.isoformat()
                 new_items.append(p)
 
-with open(SEEN_FILE, "w", encoding="utf-8") as f:
+# Сохраняем уже отправленные ссылки
+with open("seen_links.json", "w", encoding="utf-8") as f:
     json.dump(seen_data, f, ensure_ascii=False, indent=2)
 
+# Формируем сообщение для Telegram
 if not new_items:
     send_telegram_message("Сегодня новых приглашений на спикера не найдено.", CHAT_IDS)
 else:
